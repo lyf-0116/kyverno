@@ -280,3 +280,30 @@ func TestFilterMatchConditionSkips(t *testing.T) {
 		})
 	}
 }
+
+// TestMergeVAPScanRules_OrdersBySeverity guards the second merge the scanner applies right
+// before a VAP scan result becomes a PolicyReport: a deny/error binding must surface ahead of
+// a pass binding even when the binding list order changes underneath the engine.
+func TestMergeVAPScanRules_OrdersBySeverity(t *testing.T) {
+	rules := []engineapi.RuleResponse{
+		*engineapi.RulePass("vap", engineapi.Validation, "pass", nil),
+		*engineapi.RuleWarn("vap", engineapi.Validation, "warn", nil),
+		*engineapi.RuleError("vap", engineapi.Validation, "boom", nil, nil),
+		*engineapi.RuleFail("vap", engineapi.Validation, "fail", nil),
+	}
+	got := mergeVAPScanRules(rules)
+	expected := []engineapi.RuleStatus{
+		engineapi.RuleStatusError,
+		engineapi.RuleStatusFail,
+		engineapi.RuleStatusWarn,
+		engineapi.RuleStatusPass,
+	}
+	require.Len(t, got, len(expected))
+	for i, status := range expected {
+		assert.Equal(t, status, got[i].Status())
+	}
+
+	assert.Empty(t, mergeVAPScanRules(nil))
+	single := []engineapi.RuleResponse{*engineapi.RulePass("vap", engineapi.Validation, "pass", nil)}
+	assert.Len(t, mergeVAPScanRules(single), 1)
+}

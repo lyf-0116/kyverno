@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"slices"
 
 	"github.com/go-logr/logr"
 	policiesv1beta1 "github.com/kyverno/api/api/policies.kyverno.io/v1beta1"
@@ -280,6 +281,10 @@ func (s *scanner) ScanResource(
 				}
 			}
 			res, err := admissionpolicy.Validate(policyData, resource, resource.GroupVersionKind(), gvr, map[string]map[string]string{}, s.client, &authenticationv1.UserInfo{}, false)
+			// the policy engine merges per-binding outcomes already, but re-apply the severity
+			// ordering here so a deny/error can never be reported behind another binding's pass
+			// regardless of how the bindings were ordered when the report was assembled.
+			res.PolicyResponse.Rules = mergeVAPScanRules(res.PolicyResponse.Rules)
 			results[&vaps[i]] = ScanResult{&res, err}
 		}
 	}
@@ -319,4 +324,28 @@ func filterMatchConditionSkips(rules []engineapi.RuleResponse) []engineapi.RuleR
 		result = append(result, r)
 	}
 	return result
+}
+
+// vapScanRuleRank mirrors the binding outcome priority used in pkg/admissionpolicy: errors and
+// denials must reach the report before warnings, skips and passes.
+var vapScanRuleRank = map[engineapi.RuleStatus]int{
+	engineapi.RuleStatusError: 5,
+	engineapi.RuleStatusFail:  4,
+	engineapi.RuleStatusWarn:  3,
+	engineapi.RuleStatusSkip:  2,
+	engineapi.RuleStatusPass:  1,
+}
+
+// mergeVAPScanRules re-applies the per-binding severity ordering on a VAP scan result before it is
+// rendered into a PolicyReport. Each matched binding keeps its own entry; only the order changes,
+// so an audit-only binding's warn cannot be shadowed by another binding's pass and a deny binding
+// always surfaces first even when the binding list order changes.
+func mergeVAPScanRules(rules []engineapi.RuleResponse) []engineapi.RuleResponse {
+	if len(rules) < 2 {
+		return rules
+	}
+	slices.SortStableFunc(rules, func(a, b engineapi.RuleResponse) int {
+		return vapScanRuleRank[b.Status()] - vapScanRuleRank[a.Status()]
+	})
+	return rules
 }
